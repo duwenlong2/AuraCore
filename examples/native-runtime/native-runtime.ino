@@ -1,0 +1,95 @@
+#include <AuraCore.h>
+#include <AuraCoreNetwork.h>
+#include <AuraCoreNative.h>
+
+aura::NetworkProvisioner network;
+aura::NativeRuntimeClient nativeRuntime;
+bool networkStarted = false;
+bool nativeRuntimeStarted = false;
+
+constexpr uint8_t kProvisioningButtonPin = 9;
+constexpr uint32_t kProvisioningHoldMs = 3000;
+uint32_t provisioningButtonPressedAt = 0;
+bool provisioningResetTriggered = false;
+bool provisioningButtonIsPressed = false;
+aura::NetworkState lastNetworkState = aura::NetworkState::Idle;
+
+void handleNativeCommand(const String& command, const String& params) {
+  Serial.printf("AuraCore: native command received: %s params=%s\n", command.c_str(), params.c_str());
+}
+
+void updateNetworkLed() {
+  const aura::NetworkState state = network.state();
+  if (state == lastNetworkState) return;
+  lastNetworkState = state;
+
+  if (state == aura::NetworkState::Connected) {
+    aura::setLedPattern(aura::LedPattern::SlowBreathing);
+  } else if (state == aura::NetworkState::Connecting) {
+    aura::setLedPattern(aura::LedPattern::Solid);
+  } else if (state == aura::NetworkState::Provisioning) {
+    aura::setLedPattern(aura::LedPattern::FastBlink);
+  } else {
+    aura::setLedPattern(aura::LedPattern::SlowBlink);
+  }
+}
+
+void startNativeRuntimeAfterWiFi() {
+  if (nativeRuntimeStarted || !network.isConnected() || network.localIp() == IPAddress(0, 0, 0, 0)) return;
+
+  aura::NativeRuntimeConfig config;
+  config.deviceId = "auracore-c3";
+  config.deviceName = "AuraCore ESP32-C3";
+  config.firmware = "AuraCore";
+  nativeRuntime.setCommandHandler(handleNativeCommand);
+  nativeRuntimeStarted = nativeRuntime.begin(config);
+  if (nativeRuntimeStarted) {
+    Serial.println("AuraCore: native runtime client started; searching for AuraBrain Runtime.");
+  } else {
+    Serial.println("AuraCore: native runtime client could not start.");
+  }
+}
+
+void setup() {
+  aura::setup(115200);
+  aura::breathLed(8);
+  pinMode(kProvisioningButtonPin, INPUT_PULLUP);
+  Serial.printf("AuraCore: hold BOOT (GPIO%d) for %lu ms to change Wi-Fi.\n", kProvisioningButtonPin, static_cast<unsigned long>(kProvisioningHoldMs));
+
+  aura::NetworkConfig config;
+  config.portalSsid = "AuraCore-Setup";
+  config.portalPassword = "11111111";
+  config.hostname = "auracore-c3";
+  networkStarted = network.begin(config);
+  if (!networkStarted) {
+    Serial.println("AuraCore: network configuration could not start.");
+  }
+}
+
+void loop() {
+  if (networkStarted) network.loop();
+  startNativeRuntimeAfterWiFi();
+  updateNetworkLed();
+  aura::tickLed();
+
+  const bool provisioningButtonPressed = digitalRead(kProvisioningButtonPin) == LOW;
+  if (provisioningButtonPressed) {
+    if (!provisioningButtonIsPressed) {
+      provisioningButtonIsPressed = true;
+      provisioningButtonPressedAt = millis();
+      Serial.println("AuraCore: BOOT pressed; keep holding to change Wi-Fi.");
+    }
+    if (!provisioningResetTriggered && millis() - provisioningButtonPressedAt >= kProvisioningHoldMs) {
+      Serial.println("AuraCore: BOOT hold confirmed; clearing saved Wi-Fi.");
+      provisioningResetTriggered = network.resetAndStartProvisioning();
+      if (!provisioningResetTriggered) {
+        Serial.println("AuraCore: could not start setup portal.");
+      }
+    }
+  } else {
+    if (provisioningButtonIsPressed) Serial.println("AuraCore: BOOT released.");
+    provisioningButtonIsPressed = false;
+    provisioningButtonPressedAt = 0;
+    provisioningResetTriggered = false;
+  }
+}
