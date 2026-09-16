@@ -49,6 +49,8 @@ class NetworkProvisioner {
   IPAddress localIp() const;
   IPAddress portalIp() const;
   String portalSsid() const;
+  String runtimeHost();
+  uint16_t runtimePort();
 
   /// Deletes stored Wi-Fi credentials without changing the current connection state.
   bool resetCredentials();
@@ -60,7 +62,7 @@ class NetworkProvisioner {
   static NetworkProvisioner* activeInstance_;
   static void handleWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info);
 
-  void connectSavedNetwork();
+  void connectSavedNetwork(bool ignoreSavedBssid = false);
   bool startPortal();
   String buildPortalPage();
   void handlePortalRoot();
@@ -78,6 +80,7 @@ class NetworkProvisioner {
   bool routesConfigured_;
   bool eventsConfigured_;
   bool preferencesOpen_;
+  bool bssidFallbackAttempted_;
   uint32_t connectStartedAt_;
 };
 
