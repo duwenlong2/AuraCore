@@ -101,8 +101,7 @@ bool NetworkProvisioner::begin(const NetworkConfig& config) {
     return startPortal();
   }
   Serial.println("AuraCore: saved Wi-Fi network found; attempting connection.");
-  bssidFallbackAttempted_ = true;
-  connectSavedNetwork(true);
+  connectSavedNetwork();
   return true;
 }
 
