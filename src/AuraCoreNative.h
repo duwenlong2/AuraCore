@@ -28,6 +28,8 @@ class NativeRuntimeClient {
   void loop();
   bool isConnected() const;
   const String& lastCommand() const;
+  /// Reports a device message to the connected AuraBrain Runtime.
+  bool sendMessage(const String& text, const String& source = "device");
   /// The callback runs on the native transport task and must return quickly.
   void setCommandHandler(void (*handler)(const String& command, const String& params));
 

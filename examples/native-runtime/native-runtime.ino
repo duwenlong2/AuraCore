@@ -14,8 +14,40 @@ bool provisioningResetTriggered = false;
 bool provisioningButtonIsPressed = false;
 aura::NetworkState lastNetworkState = aura::NetworkState::Idle;
 
+String jsonStringField(const String& json, const char* field) {
+  const String prefix = String("\"") + field + "\":\"";
+  const int start = json.indexOf(prefix);
+  if (start < 0) return "";
+  String value;
+  bool escaped = false;
+  for (int index = start + prefix.length(); index < json.length(); ++index) {
+    const char character = json[index];
+    if (!escaped && character == '"') break;
+    if (!escaped && character == '\\') {
+      escaped = true;
+      continue;
+    }
+    value += character;
+    escaped = false;
+  }
+  return value;
+}
+
+bool jsonTrueField(const String& json, const char* field) {
+  return json.indexOf(String("\"") + field + "\":true") >= 0;
+}
+
 void handleNativeCommand(const String& command, const String& params) {
   Serial.printf("AuraCore: native command received: %s params=%s\n", command.c_str(), params.c_str());
+  if (command != "message") return;
+
+  const String text = jsonStringField(params, "text");
+  Serial.printf("AuraCore: message from AuraBrain: %s\n", text.c_str());
+  if (jsonTrueField(params, "relayToRuntime")) {
+    const String source = jsonStringField(params, "source");
+    const bool accepted = nativeRuntime.sendMessage(text, source.isEmpty() ? "device" : source);
+    Serial.printf("AuraCore: relayed message to AuraBrain: %s\n", accepted ? "accepted" : "failed");
+  }
 }
 
 void updateNetworkLed() {

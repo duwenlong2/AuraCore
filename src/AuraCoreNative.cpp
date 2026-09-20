@@ -2,6 +2,33 @@
 
 namespace aura {
 
+namespace {
+
+String jsonObjectAt(const String& json, int start) {
+  if (start < 0 || start >= json.length() || json[start] != '{') return "{}";
+  int depth = 0;
+  bool quoted = false;
+  bool escaped = false;
+  for (int index = start; index < json.length(); ++index) {
+    const char character = json[index];
+    if (quoted) {
+      if (!escaped && character == '"') quoted = false;
+      escaped = !escaped && character == '\\';
+      continue;
+    }
+    if (character == '"') {
+      quoted = true;
+    } else if (character == '{') {
+      ++depth;
+    } else if (character == '}' && --depth == 0) {
+      return json.substring(start, index + 1);
+    }
+  }
+  return "{}";
+}
+
+}  // namespace
+
 NativeRuntimeClient::NativeRuntimeClient() = default;
 
 bool NativeRuntimeClient::begin(const NativeRuntimeConfig& config) {
@@ -244,10 +271,15 @@ void NativeRuntimeClient::pollCommand() {
   String command = response.substring(commandStart, commandEnd);
   String commandId = response.substring(idStart, idEnd);
   int paramsStart = response.indexOf("\"params\":", commandEnd);
-  String params = paramsStart >= 0 ? response.substring(paramsStart + 9) : "{}";
+  String params = paramsStart >= 0 ? jsonObjectAt(response, paramsStart + 9) : "{}";
   lastCommand_ = command;
   if (handler_) handler_(command, params);
   postJson("/v1/native-devices/" + String(config_.deviceId) + "/commands/" + commandId + "/result", "{\"ok\":true,\"command\":\"" + jsonEscape(command) + "\"}");
+}
+
+bool NativeRuntimeClient::sendMessage(const String& text, const String& source) {
+  if (!registered_ || runtimeHost_.isEmpty() || text.isEmpty()) return false;
+  return postJson("/v1/native-devices/" + String(config_.deviceId) + "/messages", "{\"text\":\"" + jsonEscape(text) + "\",\"source\":\"" + jsonEscape(source) + "\"}");
 }
 
 bool NativeRuntimeClient::postJson(const String& path, const String& body, String* response) {
