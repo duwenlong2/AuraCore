@@ -41,6 +41,9 @@ void startNativeRuntimeAfterWiFi() {
   config.deviceId = "auracore-c3";
   config.deviceName = "AuraCore ESP32-C3";
   config.firmware = "AuraCore";
+  const String runtimeHost = network.runtimeHost();
+  config.runtimeHost = runtimeHost.c_str();
+  config.runtimePort = network.runtimePort();
   nativeRuntime.setCommandHandler(handleNativeCommand);
   nativeRuntimeStarted = nativeRuntime.begin(config);
   if (nativeRuntimeStarted) {
@@ -80,10 +83,10 @@ void loop() {
       Serial.println("AuraCore: BOOT pressed; keep holding to change Wi-Fi.");
     }
     if (!provisioningResetTriggered && millis() - provisioningButtonPressedAt >= kProvisioningHoldMs) {
-      Serial.println("AuraCore: BOOT hold confirmed; clearing saved Wi-Fi.");
+      Serial.println("AuraCore: BOOT hold confirmed; opening Wi-Fi setup.");
       provisioningResetTriggered = network.resetAndStartProvisioning();
       if (!provisioningResetTriggered) {
-        Serial.println("AuraCore: could not start setup portal.");
+        Serial.println("AuraCore: could not open Wi-Fi setup.");
       }
     }
   } else {

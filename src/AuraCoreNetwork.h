@@ -34,8 +34,8 @@ class NetworkProvisioner {
   NetworkProvisioner();
 
   /**
-   * Starts automatic connection using credentials retained in ESP32 NVS.
-   * The provisioning portal starts when no credentials exist or the connection times out.
+   * Scans at startup and connects to the strongest matching Wi-Fi profile retained in ESP32 NVS.
+   * Hold the sketch's provisioning button to open the portal and add or replace a profile.
    * portalPassword must contain at least 8 characters; invalid configuration returns false.
    */
   bool begin(const NetworkConfig& config = NetworkConfig());
@@ -52,17 +52,22 @@ class NetworkProvisioner {
   String runtimeHost();
   uint16_t runtimePort();
 
-  /// Deletes stored Wi-Fi credentials without changing the current connection state.
+  /// Deletes every stored Wi-Fi profile without changing the current connection state.
   bool resetCredentials();
 
-  /// Deletes stored credentials and restarts the device into provisioning mode.
+  /// Deletes stored credentials and starts the provisioning portal.
   bool resetAndStartProvisioning();
 
  private:
   static NetworkProvisioner* activeInstance_;
   static void handleWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info);
 
-  void connectSavedNetwork(bool ignoreSavedBssid = false);
+  void connectSavedNetwork();
+  bool hasSavedProfiles();
+  bool loadProfile(uint8_t index, String& ssid, String& auth, String& password, String& username, String& identity);
+  bool saveProfile(const String& ssid, const String& auth, const String& password, const String& username, const String& identity);
+  void startSavedNetworkScan();
+  void connectBestSavedNetwork(int16_t scanResult);
   bool startPortal();
   String buildPortalPage();
   void handlePortalRoot();
@@ -80,7 +85,8 @@ class NetworkProvisioner {
   bool routesConfigured_;
   bool eventsConfigured_;
   bool preferencesOpen_;
-  bool bssidFallbackAttempted_;
+  bool savedNetworkScanPending_;
+  uint8_t activeProfileIndex_;
   uint32_t connectStartedAt_;
 };
 
