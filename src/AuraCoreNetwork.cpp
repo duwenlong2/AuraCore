@@ -109,7 +109,9 @@ bool NetworkProvisioner::begin(const NetworkConfig& config) {
         preferences_.getString(kAuthKey, "personal"),
         preferences_.getString(kPasswordKey, ""),
         preferences_.getString(kUsernameKey, ""),
-        preferences_.getString(kIdentityKey, "")
+        preferences_.getString(kIdentityKey, ""),
+        preferences_.getString(kRuntimeHostKey, ""),
+        preferences_.getUShort(kRuntimePortKey, 49000)
       );
     }
   }
@@ -166,8 +168,13 @@ bool NetworkProvisioner::isProvisioned() { return preferencesOpen_ && hasSavedPr
 IPAddress NetworkProvisioner::localIp() const { return isConnected() ? WiFi.localIP() : IPAddress(); }
 IPAddress NetworkProvisioner::portalIp() const { return portalRunning_ ? WiFi.softAPIP() : IPAddress(); }
 String NetworkProvisioner::portalSsid() const { return config_.portalSsid ? config_.portalSsid : ""; }
-String NetworkProvisioner::runtimeHost() { return preferencesOpen_ ? preferences_.getString(kRuntimeHostKey, "") : ""; }
-uint16_t NetworkProvisioner::runtimePort() { return preferencesOpen_ ? preferences_.getUShort(kRuntimePortKey, 49000) : 49000; }
+String NetworkProvisioner::runtimeHost() {
+  return preferencesOpen_ ? preferences_.getString(profileKey(activeProfileIndex_, "rhost").c_str(), "") : "";
+}
+
+uint16_t NetworkProvisioner::runtimePort() {
+  return preferencesOpen_ ? preferences_.getUShort(profileKey(activeProfileIndex_, "rport").c_str(), 49000) : 49000;
+}
 
 bool NetworkProvisioner::hasSavedProfiles() {
   for (uint8_t index = 0; index < kMaxSavedProfiles; ++index) {
@@ -177,7 +184,7 @@ bool NetworkProvisioner::hasSavedProfiles() {
   return false;
 }
 
-bool NetworkProvisioner::loadProfile(uint8_t index, String& ssid, String& auth, String& password, String& username, String& identity) {
+bool NetworkProvisioner::loadProfile(uint8_t index, String& ssid, String& auth, String& password, String& username, String& identity, String* runtimeHost, uint16_t* runtimePort) {
   const String ssidKey = profileKey(index, "ssid");
   const String authKey = profileKey(index, "auth");
   const String passwordKey = profileKey(index, "pass");
@@ -189,10 +196,12 @@ bool NetworkProvisioner::loadProfile(uint8_t index, String& ssid, String& auth, 
   password = preferences_.getString(passwordKey.c_str(), "");
   username = preferences_.getString(usernameKey.c_str(), "");
   identity = preferences_.getString(identityKey.c_str(), "");
+  if (runtimeHost) *runtimeHost = preferences_.getString(profileKey(index, "rhost").c_str(), "");
+  if (runtimePort) *runtimePort = preferences_.getUShort(profileKey(index, "rport").c_str(), 49000);
   return true;
 }
 
-bool NetworkProvisioner::saveProfile(const String& ssid, const String& auth, const String& password, const String& username, const String& identity) {
+bool NetworkProvisioner::saveProfile(const String& ssid, const String& auth, const String& password, const String& username, const String& identity, const String& runtimeHost, uint16_t runtimePort) {
   uint8_t targetIndex = kMaxSavedProfiles;
   for (uint8_t index = 0; index < kMaxSavedProfiles; ++index) {
     const String profileSsidKey = profileKey(index, "ssid");
@@ -208,12 +217,16 @@ bool NetworkProvisioner::saveProfile(const String& ssid, const String& auth, con
   const String passwordKey = profileKey(targetIndex, "pass");
   const String usernameKey = profileKey(targetIndex, "user");
   const String identityKey = profileKey(targetIndex, "ident");
+  const String runtimeHostKey = profileKey(targetIndex, "rhost");
+  const String runtimePortKey = profileKey(targetIndex, "rport");
   const bool saved =
     preferences_.putString(ssidKey.c_str(), ssid) == ssid.length() &&
     preferences_.putString(authKey.c_str(), auth) == auth.length() &&
     preferences_.putString(passwordKey.c_str(), password) == password.length() &&
     preferences_.putString(usernameKey.c_str(), username) == username.length() &&
-    preferences_.putString(identityKey.c_str(), identity) == identity.length();
+    preferences_.putString(identityKey.c_str(), identity) == identity.length() &&
+    preferences_.putString(runtimeHostKey.c_str(), runtimeHost) == runtimeHost.length() &&
+    preferences_.putUShort(runtimePortKey.c_str(), runtimePort) == sizeof(uint16_t);
   if (saved) activeProfileIndex_ = targetIndex;
   return saved;
 }
@@ -256,7 +269,10 @@ void NetworkProvisioner::connectBestSavedNetwork(int16_t scanResult) {
     return;
   }
   activeProfileIndex_ = bestProfileIndex;
-  Serial.printf("AuraCore: selected saved profile \"%s\" at %d dBm.\n", WiFi.SSID(bestNetworkIndex).c_str(), WiFi.RSSI(bestNetworkIndex));
+  String ssid, auth, password, username, identity, runtimeHost;
+  uint16_t runtimePort = 49000;
+  loadProfile(activeProfileIndex_, ssid, auth, password, username, identity, &runtimeHost, &runtimePort);
+  Serial.printf("AuraCore: selected saved profile \"%s\" at %d dBm; AuraBrain Runtime=%s:%u.\n", ssid.c_str(), WiFi.RSSI(bestNetworkIndex), runtimeHost.isEmpty() ? "<mDNS>" : runtimeHost.c_str(), runtimePort);
   connectSavedNetwork();
 }
 
@@ -269,7 +285,7 @@ bool NetworkProvisioner::resetCredentials() {
     if (preferences_.isKey(key) && !preferences_.remove(key)) cleared = false;
   }
   for (uint8_t index = 0; index < kMaxSavedProfiles; ++index) {
-    const char* fields[] = {"ssid", "auth", "pass", "user", "ident"};
+    const char* fields[] = {"ssid", "auth", "pass", "user", "ident", "rhost", "rport"};
     for (const char* field : fields) {
       const String key = profileKey(index, field);
       if (preferences_.isKey(key.c_str()) && !preferences_.remove(key.c_str())) cleared = false;
@@ -395,7 +411,7 @@ String NetworkProvisioner::buildPortalPage() {
   page += F("</fieldset><a href=\"/rescan\"><button class=\"secondary\" type=\"button\">Scan again</button></a><input id=\"auth\" name=\"auth\" type=\"hidden\" value=\"personal\"><p id=\"selection-help\">Choose a network above to continue.</p><div id=\"password-group\" class=\"hidden\"><label>Wi-Fi password<input id=\"password\" type=\"password\" name=\"password\" maxlength=\"63\"></label></div><div id=\"enterprise-fields\" class=\"hidden\"><label>Company username<input id=\"username\" name=\"username\" maxlength=\"63\"></label><label>Company password<input id=\"enterprise-password\" type=\"password\" name=\"password\" maxlength=\"63\"></label><label>Anonymous identity (usually leave blank)<input id=\"identity\" name=\"identity\" maxlength=\"63\"></label></div><button type=\"submit\">Save and connect</button></form><script>const auth=document.querySelector('#auth'),help=document.querySelector('#selection-help'),personal=document.querySelector('#password-group'),enterprise=document.querySelector('#enterprise-fields'),password=document.querySelector('#password'),enterprisePassword=document.querySelector('#enterprise-password'),username=document.querySelector('#username'),identity=document.querySelector('#identity');function update(type){auth.value=type;personal.classList.toggle('hidden',type!=='personal');enterprise.classList.toggle('hidden',type!=='enterprise');password.disabled=type!=='personal';enterprisePassword.disabled=type!=='enterprise';username.disabled=type!=='enterprise';identity.disabled=type!=='enterprise';password.required=type==='personal';enterprisePassword.required=type==='enterprise';username.required=type==='enterprise';help.textContent=type==='open'?'This network does not need a password.':type==='enterprise'?'This company network needs your company username and password.':'This network needs its Wi-Fi password.'}update('open');document.querySelectorAll('input[name=ssid]').forEach(n=>n.onchange=()=>update(n.dataset.auth));</script></body></html>");
   page.replace(F("</form>"), F("<input id=\"bssid\" name=\"bssid\" type=\"hidden\"><input id=\"channel\" name=\"channel\" type=\"hidden\" value=\"0\"></form>"));
   page.replace(F("</script>"), F("document.querySelectorAll('input[name=ssid]').forEach(n=>n.onchange=()=>{update(n.dataset.auth);document.querySelector('#bssid').value=n.dataset.bssid;document.querySelector('#channel').value=n.dataset.channel});</script>"));
-  page.replace(F("<input id=\"auth\" name=\"auth\" type=\"hidden\" value=\"personal\">"), F("<input id=\"auth\" name=\"auth\" type=\"hidden\" value=\"personal\"><fieldset><legend>AuraBrain Runtime server</legend><label>Server address or hostname<input id=\"runtime-host\" name=\"runtime_host\" maxlength=\"253\" placeholder=\"10.119.157.129\"></label><label>Server port<input id=\"runtime-port\" name=\"runtime_port\" type=\"number\" min=\"1\" max=\"65535\" value=\"49000\"></label><p class=\"meta\">Optional. mDNS discovery will be used when this is blank or unavailable.</p></fieldset>"));
+  page.replace(F("<input id=\"auth\" name=\"auth\" type=\"hidden\" value=\"personal\">"), F("<input id=\"auth\" name=\"auth\" type=\"hidden\" value=\"personal\"><fieldset><legend>AuraBrain Runtime server</legend><label>Server address or hostname<input id=\"runtime-host\" name=\"runtime_host\" maxlength=\"253\" placeholder=\"192.168.1.100\"></label><label>Server port<input id=\"runtime-port\" name=\"runtime_port\" type=\"number\" min=\"1\" max=\"65535\" value=\"49000\"></label><p class=\"meta\">Optional. This address is saved for this Wi-Fi network. If it is blank or cannot connect three times, the device tries mDNS discovery.</p></fieldset>"));
   return page;
 }
 
@@ -438,14 +454,18 @@ void NetworkProvisioner::handlePortalSave() {
     server_.send(400, "text/plain; charset=utf-8", "An enterprise username is required.");
     return;
   }
-  bool saved = saveProfile(ssid, auth, password, username, identity);
-  saved = saved && preferences_.putString(kRuntimeHostKey, runtimeHost) == runtimeHost.length();
-  saved = saved && preferences_.putUShort(kRuntimePortKey, runtimePort.toInt() > 0 ? runtimePort.toInt() : 49000) == sizeof(uint16_t);
+  const long requestedRuntimePort = runtimePort.toInt();
+  if (requestedRuntimePort < 0 || requestedRuntimePort > 65535) {
+    server_.send(400, "text/plain; charset=utf-8", "Invalid AuraBrain Runtime port.");
+    return;
+  }
+  const uint16_t savedRuntimePort = requestedRuntimePort > 0 ? static_cast<uint16_t>(requestedRuntimePort) : 49000;
+  const bool saved = saveProfile(ssid, auth, password, username, identity, runtimeHost, savedRuntimePort);
   if (!saved) {
     server_.send(500, "text/plain; charset=utf-8", "Could not save network settings.");
     return;
   }
-  Serial.printf("AuraCore: saved Wi-Fi profile for \"%s\" using %s.\n", ssid.c_str(), connectionAuthName(auth));
+  Serial.printf("AuraCore: saved Wi-Fi profile for \"%s\" using %s; AuraBrain Runtime=%s:%u.\n", ssid.c_str(), connectionAuthName(auth), runtimeHost.isEmpty() ? "<mDNS>" : runtimeHost.c_str(), savedRuntimePort);
   server_.send(200, "text/html; charset=utf-8", "<p>Saved. The device is connecting now.</p>");
   connectSavedNetwork();
 }

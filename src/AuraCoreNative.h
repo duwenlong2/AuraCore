@@ -12,6 +12,9 @@ struct NativeRuntimeConfig {
   const char* deviceId = "esp32";
   const char* deviceName = "AuraCore ESP32";
   const char* firmware = "AuraCore";
+  const char* runtimeHost = nullptr;
+  uint16_t runtimePort = 49000;
+  uint32_t mdnsDiscoveryTimeoutMs = 120000;
   uint32_t heartbeatIntervalMs = 30000;
   uint32_t pollIntervalMs = 2000;
   uint32_t commandWaitMs = 1500;
@@ -33,7 +36,7 @@ class NativeRuntimeClient {
   void runTask();
   bool discoverRuntime();
   bool postJson(const String& path, const String& body, String* response = nullptr);
-  void registerDevice();
+  bool registerDevice();
   void heartbeat();
   void pollCommand();
   String jsonEscape(const String& value) const;
@@ -41,6 +44,8 @@ class NativeRuntimeClient {
   NativeRuntimeConfig config_;
   String runtimeHost_;
   uint16_t runtimePort_ = 0;
+  String configuredRuntimeHost_;
+  uint16_t configuredRuntimePort_ = 49000;
   String lastCommand_;
   uint32_t lastHeartbeat_ = 0;
   uint32_t lastPoll_ = 0;
@@ -48,6 +53,14 @@ class NativeRuntimeClient {
   TaskHandle_t taskHandle_ = nullptr;
   bool mdnsStarted_ = false;
   bool wifiWasConnected_ = false;
+  uint32_t nextDirectAttemptAt_ = 0;
+  uint32_t nextDiscoveryAt_ = 0;
+  uint32_t discoveryBackoffMs_ = 5000;
+  uint32_t discoveryDeadlineAt_ = 0;
+  uint8_t mdnsAttempts_ = 0;
+  uint8_t directAttempts_ = 0;
+  bool usingMdns_ = false;
+  bool discoveryStopped_ = false;
   volatile bool registered_ = false;
   void (*handler_)(const String& command, const String& params) = nullptr;
 };

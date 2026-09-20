@@ -64,8 +64,8 @@ class NetworkProvisioner {
 
   void connectSavedNetwork();
   bool hasSavedProfiles();
-  bool loadProfile(uint8_t index, String& ssid, String& auth, String& password, String& username, String& identity);
-  bool saveProfile(const String& ssid, const String& auth, const String& password, const String& username, const String& identity);
+  bool loadProfile(uint8_t index, String& ssid, String& auth, String& password, String& username, String& identity, String* runtimeHost = nullptr, uint16_t* runtimePort = nullptr);
+  bool saveProfile(const String& ssid, const String& auth, const String& password, const String& username, const String& identity, const String& runtimeHost, uint16_t runtimePort);
   void startSavedNetworkScan();
   void connectBestSavedNetwork(int16_t scanResult);
   bool startPortal();

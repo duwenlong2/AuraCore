@@ -7,6 +7,8 @@ NativeRuntimeClient::NativeRuntimeClient() = default;
 bool NativeRuntimeClient::begin(const NativeRuntimeConfig& config) {
   if (started_ || !config.deviceId || !*config.deviceId) return false;
   config_ = config;
+  configuredRuntimeHost_ = config.runtimeHost ? config.runtimeHost : "";
+  configuredRuntimePort_ = config.runtimePort == 0 ? 49000 : config.runtimePort;
   started_ = true;
   const BaseType_t created = xTaskCreatePinnedToCore(
       taskEntry,
@@ -43,6 +45,11 @@ void NativeRuntimeClient::runTask() {
       mdnsStarted_ = false;
       runtimeHost_.clear();
       runtimePort_ = 0;
+      nextDirectAttemptAt_ = 0;
+      mdnsAttempts_ = 0;
+      directAttempts_ = 0;
+      usingMdns_ = false;
+      discoveryStopped_ = false;
       wifiWasConnected_ = false;
     }
     registered_ = false;
@@ -51,35 +58,102 @@ void NativeRuntimeClient::runTask() {
   }
   if (!wifiWasConnected_) {
     wifiWasConnected_ = true;
+    runtimeHost_ = configuredRuntimeHost_;
+    runtimePort_ = configuredRuntimeHost_.isEmpty() ? 0 : configuredRuntimePort_;
+    usingMdns_ = configuredRuntimeHost_.isEmpty();
+    discoveryStopped_ = false;
+    directAttempts_ = 0;
+    nextDirectAttemptAt_ = 0;
+    if (configuredRuntimeHost_.isEmpty()) {
+      Serial.println("AuraCore: no AuraBrain Runtime address configured; starting mDNS discovery.");
+    } else {
+      Serial.printf("AuraCore: connecting to configured AuraBrain Runtime at %s:%u.\n", runtimeHost_.c_str(), runtimePort_);
+    }
+    nextDiscoveryAt_ = 0;
+    discoveryBackoffMs_ = 5000;
+    discoveryDeadlineAt_ = millis() + config_.mdnsDiscoveryTimeoutMs;
+    mdnsAttempts_ = 0;
+  }
+  if (registered_) {
+    const uint32_t now = millis();
+    if (now - lastHeartbeat_ >= config_.heartbeatIntervalMs) {
+      lastHeartbeat_ = now;
+      heartbeat();
+    }
+    if (now - lastPoll_ >= config_.pollIntervalMs) {
+      lastPoll_ = now;
+      pollCommand();
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+    continue;
+  }
+  if (!usingMdns_) {
+    const uint32_t now = millis();
+    if (static_cast<int32_t>(now - nextDirectAttemptAt_) < 0) {
+      vTaskDelay(pdMS_TO_TICKS(250));
+      continue;
+    }
+    ++directAttempts_;
+    if (registerDevice()) continue;
+    if (directAttempts_ < 3) {
+      Serial.printf("AuraCore: configured AuraBrain Runtime attempt %u of 3 failed; retrying in 5 seconds.\n", directAttempts_);
+      nextDirectAttemptAt_ = now + 5000;
+      vTaskDelay(pdMS_TO_TICKS(250));
+      continue;
+    }
+    Serial.println("AuraCore: configured AuraBrain Runtime failed three times; starting mDNS discovery.");
+    usingMdns_ = true;
     runtimeHost_.clear();
     runtimePort_ = 0;
+    mdnsStarted_ = false;
+    discoveryStopped_ = false;
+    nextDiscoveryAt_ = now;
+    discoveryBackoffMs_ = 5000;
+    discoveryDeadlineAt_ = now + config_.mdnsDiscoveryTimeoutMs;
+    mdnsAttempts_ = 0;
+    continue;
+  }
+  if (discoveryStopped_) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    continue;
+  }
+  if (static_cast<int32_t>(millis() - discoveryDeadlineAt_) >= 0) {
+    Serial.println("AuraCore: AuraBrain Runtime mDNS discovery timed out; waiting for Wi-Fi reconnection, restart, or setup.");
+    discoveryStopped_ = true;
+    continue;
   }
   if (!mdnsStarted_) {
     mdnsStarted_ = MDNS.begin(config_.deviceId);
     if (!mdnsStarted_) {
+      Serial.println("AuraCore: could not start the mDNS client; retrying in 1 second.");
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }
+    Serial.printf("AuraCore: mDNS client started as %s.local.\n", config_.deviceId);
   }
   if (runtimeHost_.isEmpty()) {
+    const uint32_t now = millis();
+    if (static_cast<int32_t>(now - nextDiscoveryAt_) < 0) {
+      vTaskDelay(pdMS_TO_TICKS(250));
+      continue;
+    }
     if (discoverRuntime()) {
       registered_ = false;
-      registerDevice();
+      discoveryBackoffMs_ = 5000;
+      if (registerDevice()) continue;
+      runtimeHost_.clear();
+      runtimePort_ = 0;
+      nextDiscoveryAt_ = now + discoveryBackoffMs_;
+      discoveryBackoffMs_ = min<uint32_t>(discoveryBackoffMs_ * 2, 30000);
+      continue;
     } else {
       registered_ = false;
-      vTaskDelay(pdMS_TO_TICKS(1000));
+      nextDiscoveryAt_ = now + discoveryBackoffMs_;
+      discoveryBackoffMs_ = min<uint32_t>(discoveryBackoffMs_ * 2, 30000);
       continue;
     }
   }
-  if (runtimeHost_.isEmpty()) {
-    vTaskDelay(pdMS_TO_TICKS(250));
-    continue;
-  }
-  if (!registered_) registerDevice();
-  if (!registered_) {
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    continue;
-  }
+  vTaskDelay(pdMS_TO_TICKS(250));
   const uint32_t now = millis();
   if (now - lastHeartbeat_ >= config_.heartbeatIntervalMs) {
     lastHeartbeat_ = now;
@@ -98,6 +172,8 @@ const String& NativeRuntimeClient::lastCommand() const { return lastCommand_; }
 void NativeRuntimeClient::setCommandHandler(void (*handler)(const String&, const String&)) { handler_ = handler; }
 
 bool NativeRuntimeClient::discoverRuntime() {
+  ++mdnsAttempts_;
+  Serial.printf("AuraCore: mDNS query %u for _aurabrain._tcp.\n", mdnsAttempts_);
   int count = MDNS.queryService("aurabrain", "tcp");
   if (count <= 0) {
     Serial.println("AuraCore: AuraBrain Runtime mDNS service not found.");
@@ -115,19 +191,27 @@ bool NativeRuntimeClient::discoverRuntime() {
   return runtimePort_ != 0;
 }
 
-void NativeRuntimeClient::registerDevice() {
+bool NativeRuntimeClient::registerDevice() {
   String body = "{\"id\":\"" + jsonEscape(config_.deviceId) + "\",\"name\":\"" + jsonEscape(config_.deviceName) + "\",\"mac\":\"" + WiFi.macAddress() + "\",\"firmware\":\"" + jsonEscape(config_.firmware) + "\"}";
+  Serial.printf("AuraCore: registering with AuraBrain Runtime at %s:%u.\n", runtimeHost_.c_str(), runtimePort_);
   registered_ = postJson("/v1/native-devices/register", body);
   Serial.printf("AuraCore: AuraBrain Runtime registration %s.\n", registered_ ? "succeeded" : "failed");
+  return registered_;
 }
 
 void NativeRuntimeClient::heartbeat() {
   String body = "{\"ip\":\"" + WiFi.localIP().toString() + "\",\"firmware\":\"" + jsonEscape(config_.firmware) + "\"}";
   if (!postJson("/v1/native-devices/" + String(config_.deviceId) + "/heartbeat", body)) {
-    Serial.println("AuraCore: AuraBrain Runtime heartbeat failed; rediscovering.");
+    Serial.println("AuraCore: AuraBrain Runtime heartbeat failed; reconnecting.");
     registered_ = false;
-    runtimeHost_.clear();
-    runtimePort_ = 0;
+    if (usingMdns_) {
+      runtimeHost_.clear();
+      runtimePort_ = 0;
+      nextDiscoveryAt_ = millis();
+    } else {
+      directAttempts_ = 0;
+      nextDirectAttemptAt_ = millis();
+    }
   }
 }
 
@@ -141,8 +225,14 @@ void NativeRuntimeClient::pollCommand() {
   http.end();
   if (status == 404) {
     registered_ = false;
-    runtimeHost_.clear();
-    runtimePort_ = 0;
+    if (usingMdns_) {
+      runtimeHost_.clear();
+      runtimePort_ = 0;
+      nextDiscoveryAt_ = millis();
+    } else {
+      directAttempts_ = 0;
+      nextDirectAttemptAt_ = millis();
+    }
     return;
   }
   if (status != 200 || response.indexOf("\"command\"") < 0) return;
@@ -163,11 +253,16 @@ void NativeRuntimeClient::pollCommand() {
 bool NativeRuntimeClient::postJson(const String& path, const String& body, String* response) {
   HTTPClient http;
   http.setTimeout(5000);
-  if (!http.begin("http://" + runtimeHost_ + ":" + String(runtimePort_) + path)) return false;
+  const String url = "http://" + runtimeHost_ + ":" + String(runtimePort_) + path;
+  if (!http.begin(url)) {
+    Serial.printf("AuraCore: HTTP request could not start: %s\n", url.c_str());
+    return false;
+  }
   http.addHeader("Content-Type", "application/json");
   int status = http.POST(body);
   if (response) *response = status > 0 ? http.getString() : "";
   http.end();
+  Serial.printf("AuraCore: HTTP POST %s returned %d.\n", url.c_str(), status);
   return status >= 200 && status < 300;
 }
 
