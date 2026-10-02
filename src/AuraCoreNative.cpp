@@ -265,16 +265,21 @@ void NativeRuntimeClient::pollCommand() {
   if (status != 200 || response.indexOf("\"command\"") < 0) return;
   int commandStart = response.indexOf("\"command\":\"") + 11;
   int commandEnd = response.indexOf('"', commandStart);
-  int idStart = response.indexOf("\"id\":\"") + 7;
+  int idStart = response.indexOf("\"id\":\"") + 6;
   int idEnd = response.indexOf('"', idStart);
-  if (commandStart < 11 || commandEnd <= commandStart || idStart < 7 || idEnd <= idStart) return;
+  if (commandStart < 11 || commandEnd <= commandStart || idStart < 6 || idEnd <= idStart) return;
   String command = response.substring(commandStart, commandEnd);
   String commandId = response.substring(idStart, idEnd);
   int paramsStart = response.indexOf("\"params\":", commandEnd);
   String params = paramsStart >= 0 ? jsonObjectAt(response, paramsStart + 9) : "{}";
   lastCommand_ = command;
+  Serial.printf("AuraCore: native command received: id=%s command=%s\n", commandId.c_str(), command.c_str());
   if (handler_) handler_(command, params);
-  postJson("/v1/native-devices/" + String(config_.deviceId) + "/commands/" + commandId + "/result", "{\"ok\":true,\"command\":\"" + jsonEscape(command) + "\"}");
+  const String resultPath = "/v1/native-devices/" + String(config_.deviceId) + "/commands/" + commandId + "/result";
+  const String resultBody = "{\"ok\":true,\"command\":\"" + jsonEscape(command) + "\"}";
+  if (!postJson(resultPath, resultBody)) {
+    Serial.printf("AuraCore: command result delivery failed for id=%s.\n", commandId.c_str());
+  }
 }
 
 bool NativeRuntimeClient::sendMessage(const String& text, const String& source) {
@@ -301,8 +306,26 @@ bool NativeRuntimeClient::postJson(const String& path, const String& body, Strin
 String NativeRuntimeClient::jsonEscape(const String& value) const {
   String result;
   for (size_t i = 0; i < value.length(); ++i) {
-    if (value[i] == '\\' || value[i] == '"') result += '\\';
-    result += value[i];
+    const uint8_t character = static_cast<uint8_t>(value[i]);
+    switch (character) {
+      case '\\': result += F("\\\\"); break;
+      case '"': result += F("\\\""); break;
+      case '\b': result += F("\\b"); break;
+      case '\f': result += F("\\f"); break;
+      case '\n': result += F("\\n"); break;
+      case '\r': result += F("\\r"); break;
+      case '\t': result += F("\\t"); break;
+      default:
+        if (character < 0x20) {
+          const char hex[] = "0123456789abcdef";
+          result += F("\\u00");
+          result += hex[character >> 4];
+          result += hex[character & 0x0f];
+        } else {
+          result += static_cast<char>(character);
+        }
+        break;
+    }
   }
   return result;
 }

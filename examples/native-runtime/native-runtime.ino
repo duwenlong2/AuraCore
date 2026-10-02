@@ -10,7 +10,7 @@ bool nativeRuntimeStarted = false;
 constexpr uint8_t kProvisioningButtonPin = 9;
 constexpr uint32_t kProvisioningHoldMs = 3000;
 uint32_t provisioningButtonPressedAt = 0;
-bool provisioningResetTriggered = false;
+bool provisioningTriggered = false;
 bool provisioningButtonIsPressed = false;
 aura::NetworkState lastNetworkState = aura::NetworkState::Idle;
 
@@ -38,7 +38,22 @@ bool jsonTrueField(const String& json, const char* field) {
 }
 
 void handleNativeCommand(const String& command, const String& params) {
-  Serial.printf("AuraCore: native command received: %s params=%s\n", command.c_str(), params.c_str());
+  Serial.printf("AuraCore: native command received: %s\n", command.c_str());
+  if (command == "input.key") {
+    const String key = jsonStringField(params, "key");
+    const String state = jsonStringField(params, "state");
+    const bool supportedKey = key == "W" || key == "A" || key == "S" || key == "D";
+    if (supportedKey && (state == "DOWN" || state == "UP")) {
+      Serial.printf("[INPUT] KEY %s %s\n", key.c_str(), state.c_str());
+    } else {
+      Serial.printf("[INPUT] unsupported key event: %s\n", params.c_str());
+    }
+    return;
+  }
+  if (command == "input.release-all") {
+    Serial.println("[INPUT] RELEASE ALL");
+    return;
+  }
   if (command != "message") return;
 
   const String text = jsonStringField(params, "text");
@@ -114,10 +129,11 @@ void loop() {
       provisioningButtonPressedAt = millis();
       Serial.println("AuraCore: BOOT pressed; keep holding to change Wi-Fi.");
     }
-    if (!provisioningResetTriggered && millis() - provisioningButtonPressedAt >= kProvisioningHoldMs) {
+    if (!provisioningTriggered && millis() - provisioningButtonPressedAt >= kProvisioningHoldMs) {
       Serial.println("AuraCore: BOOT hold confirmed; opening Wi-Fi setup.");
-      provisioningResetTriggered = network.resetAndStartProvisioning();
-      if (!provisioningResetTriggered) {
+      // Keep saved profiles so the device can reconnect if provisioning is interrupted.
+      provisioningTriggered = network.resetAndStartProvisioning();
+      if (!provisioningTriggered) {
         Serial.println("AuraCore: could not open Wi-Fi setup.");
       }
     }
@@ -125,6 +141,6 @@ void loop() {
     if (provisioningButtonIsPressed) Serial.println("AuraCore: BOOT released.");
     provisioningButtonIsPressed = false;
     provisioningButtonPressedAt = 0;
-    provisioningResetTriggered = false;
+    provisioningTriggered = false;
   }
 }

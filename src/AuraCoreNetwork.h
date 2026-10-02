@@ -62,10 +62,10 @@ class NetworkProvisioner {
   static NetworkProvisioner* activeInstance_;
   static void handleWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info);
 
-  void connectSavedNetwork();
+  void connectSavedNetwork(bool usePreferredBssid = true);
   bool hasSavedProfiles();
-  bool loadProfile(uint8_t index, String& ssid, String& auth, String& password, String& username, String& identity, String* runtimeHost = nullptr, uint16_t* runtimePort = nullptr);
-  bool saveProfile(const String& ssid, const String& auth, const String& password, const String& username, const String& identity, const String& runtimeHost, uint16_t runtimePort);
+  bool loadProfile(uint8_t index, String& ssid, String& auth, String& password, String& username, String& identity, String* runtimeHost = nullptr, uint16_t* runtimePort = nullptr, String* bssid = nullptr, uint8_t* channel = nullptr);
+  bool saveProfile(const String& ssid, const String& auth, const String& password, const String& username, const String& identity, const String& runtimeHost, uint16_t runtimePort, const String& bssid, uint8_t channel);
   void startSavedNetworkScan();
   void connectBestSavedNetwork(int16_t scanResult);
   bool startPortal();
@@ -87,6 +87,10 @@ class NetworkProvisioner {
   bool preferencesOpen_;
   bool savedNetworkScanPending_;
   uint8_t activeProfileIndex_;
+  uint8_t preferredBssid_[6];
+  uint8_t preferredChannel_;
+  bool preferredBssidAvailable_;
+  bool bssidFallbackAttempted_;
   uint32_t connectStartedAt_;
 };
 

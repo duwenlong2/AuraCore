@@ -1,5 +1,6 @@
 #include "AuraCoreNetwork.h"
 
+#include <esp_wifi.h>
 #include <cstring>
 #include <vector>
 
@@ -17,6 +18,8 @@ const char* kRuntimeHostKey = "runtime_host";
 const char* kRuntimePortKey = "runtime_port";
 const uint8_t kPortalChannel = 1;
 const uint8_t kMaxSavedProfiles = 5;
+// Some ESP32-C3 Super Mini boards cannot reliably advertise or associate at the default TX power.
+const wifi_power_t kWifiTxPower = WIFI_POWER_8_5dBm;
 
 String profileKey(uint8_t index, const char* field) {
   return String("wifi") + index + field;
@@ -76,7 +79,7 @@ namespace aura {
 NetworkProvisioner* NetworkProvisioner::activeInstance_ = nullptr;
 
 NetworkProvisioner::NetworkProvisioner()
-  : server_(80), state_(NetworkState::Idle), started_(false), portalRunning_(false), routesConfigured_(false), eventsConfigured_(false), preferencesOpen_(false), savedNetworkScanPending_(false), activeProfileIndex_(0), connectStartedAt_(0) {}
+  : server_(80), state_(NetworkState::Idle), started_(false), portalRunning_(false), routesConfigured_(false), eventsConfigured_(false), preferencesOpen_(false), savedNetworkScanPending_(false), activeProfileIndex_(0), preferredBssid_{}, preferredChannel_(0), preferredBssidAvailable_(false), bssidFallbackAttempted_(true), connectStartedAt_(0) {}
 
 bool NetworkProvisioner::begin(const NetworkConfig& config) {
   if (started_ || (activeInstance_ && activeInstance_ != this)) return false;
@@ -111,7 +114,9 @@ bool NetworkProvisioner::begin(const NetworkConfig& config) {
         preferences_.getString(kUsernameKey, ""),
         preferences_.getString(kIdentityKey, ""),
         preferences_.getString(kRuntimeHostKey, ""),
-        preferences_.getUShort(kRuntimePortKey, 49000)
+        preferences_.getUShort(kRuntimePortKey, 49000),
+        preferences_.getString(kBssidKey, ""),
+        static_cast<uint8_t>(preferences_.getInt(kChannelKey, 0))
       );
     }
   }
@@ -146,6 +151,16 @@ void NetworkProvisioner::loop() {
   }
 
   if (state_ == NetworkState::Connecting && WiFi.status() == WL_CONNECTED) {
+    String ssid, auth, password, username, identity, runtimeHost;
+    uint16_t runtimePort = 49000;
+    const String connectedBssid = WiFi.BSSIDstr();
+    const uint8_t* connectedBssidBytes = WiFi.BSSID();
+    if (loadProfile(activeProfileIndex_, ssid, auth, password, username, identity, &runtimeHost, &runtimePort) && connectedBssid.length() == 17 && connectedBssidBytes) {
+      saveProfile(ssid, auth, password, username, identity, runtimeHost, runtimePort, connectedBssid, WiFi.channel());
+      memcpy(preferredBssid_, connectedBssidBytes, sizeof(preferredBssid_));
+      preferredChannel_ = WiFi.channel();
+      preferredBssidAvailable_ = true;
+    }
     WiFi.softAPdisconnect(false);
     WiFi.mode(WIFI_STA);
     dnsServer_.stop();
@@ -157,6 +172,12 @@ void NetworkProvisioner::loop() {
   }
 
   if (state_ == NetworkState::Connecting && millis() - connectStartedAt_ >= config_.connectTimeoutMs) {
+    if (!bssidFallbackAttempted_ && preferredBssidAvailable_) {
+      bssidFallbackAttempted_ = true;
+      Serial.println("AuraCore: selected AP did not associate; retrying with automatic AP selection for this SSID.");
+      connectSavedNetwork(false);
+      return;
+    }
     Serial.printf("AuraCore: connection timed out after %lu ms; hold BOOT for 3000 ms to start setup.\n", static_cast<unsigned long>(config_.connectTimeoutMs));
     setState(NetworkState::Idle);
   }
@@ -184,7 +205,7 @@ bool NetworkProvisioner::hasSavedProfiles() {
   return false;
 }
 
-bool NetworkProvisioner::loadProfile(uint8_t index, String& ssid, String& auth, String& password, String& username, String& identity, String* runtimeHost, uint16_t* runtimePort) {
+bool NetworkProvisioner::loadProfile(uint8_t index, String& ssid, String& auth, String& password, String& username, String& identity, String* runtimeHost, uint16_t* runtimePort, String* bssid, uint8_t* channel) {
   const String ssidKey = profileKey(index, "ssid");
   const String authKey = profileKey(index, "auth");
   const String passwordKey = profileKey(index, "pass");
@@ -198,10 +219,12 @@ bool NetworkProvisioner::loadProfile(uint8_t index, String& ssid, String& auth, 
   identity = preferences_.getString(identityKey.c_str(), "");
   if (runtimeHost) *runtimeHost = preferences_.getString(profileKey(index, "rhost").c_str(), "");
   if (runtimePort) *runtimePort = preferences_.getUShort(profileKey(index, "rport").c_str(), 49000);
+  if (bssid) *bssid = preferences_.getString(profileKey(index, "bssid").c_str(), "");
+  if (channel) *channel = preferences_.getUChar(profileKey(index, "channel").c_str(), 0);
   return true;
 }
 
-bool NetworkProvisioner::saveProfile(const String& ssid, const String& auth, const String& password, const String& username, const String& identity, const String& runtimeHost, uint16_t runtimePort) {
+bool NetworkProvisioner::saveProfile(const String& ssid, const String& auth, const String& password, const String& username, const String& identity, const String& runtimeHost, uint16_t runtimePort, const String& bssid, uint8_t channel) {
   uint8_t targetIndex = kMaxSavedProfiles;
   for (uint8_t index = 0; index < kMaxSavedProfiles; ++index) {
     const String profileSsidKey = profileKey(index, "ssid");
@@ -219,6 +242,8 @@ bool NetworkProvisioner::saveProfile(const String& ssid, const String& auth, con
   const String identityKey = profileKey(targetIndex, "ident");
   const String runtimeHostKey = profileKey(targetIndex, "rhost");
   const String runtimePortKey = profileKey(targetIndex, "rport");
+  const String bssidKey = profileKey(targetIndex, "bssid");
+  const String channelKey = profileKey(targetIndex, "channel");
   const bool saved =
     preferences_.putString(ssidKey.c_str(), ssid) == ssid.length() &&
     preferences_.putString(authKey.c_str(), auth) == auth.length() &&
@@ -226,13 +251,18 @@ bool NetworkProvisioner::saveProfile(const String& ssid, const String& auth, con
     preferences_.putString(usernameKey.c_str(), username) == username.length() &&
     preferences_.putString(identityKey.c_str(), identity) == identity.length() &&
     preferences_.putString(runtimeHostKey.c_str(), runtimeHost) == runtimeHost.length() &&
-    preferences_.putUShort(runtimePortKey.c_str(), runtimePort) == sizeof(uint16_t);
+    preferences_.putUShort(runtimePortKey.c_str(), runtimePort) == sizeof(uint16_t) &&
+    preferences_.putString(bssidKey.c_str(), bssid) == bssid.length() &&
+    preferences_.putUChar(channelKey.c_str(), channel) == sizeof(uint8_t);
   if (saved) activeProfileIndex_ = targetIndex;
   return saved;
 }
 
 void NetworkProvisioner::startSavedNetworkScan() {
   WiFi.mode(WIFI_STA);
+  const bool txPowerSet = WiFi.setTxPower(kWifiTxPower);
+  Serial.printf("AuraCore: saved Wi-Fi scan TX power: requested 8.5 dBm, applied=%s, reported=%d.\n",
+                txPowerSet ? "yes" : "no", static_cast<int>(WiFi.getTxPower()));
   WiFi.setAutoReconnect(false);
   WiFi.scanDelete();
   if (WiFi.scanNetworks(true, true) == WIFI_SCAN_FAILED) {
@@ -264,15 +294,46 @@ void NetworkProvisioner::connectBestSavedNetwork(int16_t scanResult) {
     }
   }
   if (bestNetworkIndex < 0) {
-    Serial.println("AuraCore: no saved Wi-Fi profile is in range; hold BOOT for 3000 ms to start setup.");
+    Serial.printf("AuraCore: no saved Wi-Fi profile matched %d scanned network(s); hold BOOT for 3000 ms to start setup.\n", scanResult);
     setState(NetworkState::Idle);
     return;
   }
   activeProfileIndex_ = bestProfileIndex;
-  String ssid, auth, password, username, identity, runtimeHost;
+  String ssid, auth, password, username, identity, runtimeHost, savedBssid;
   uint16_t runtimePort = 49000;
-  loadProfile(activeProfileIndex_, ssid, auth, password, username, identity, &runtimeHost, &runtimePort);
-  Serial.printf("AuraCore: selected saved profile \"%s\" at %d dBm; AuraBrain Runtime=%s:%u.\n", ssid.c_str(), WiFi.RSSI(bestNetworkIndex), runtimeHost.isEmpty() ? "<mDNS>" : runtimeHost.c_str(), runtimePort);
+  loadProfile(activeProfileIndex_, ssid, auth, password, username, identity, &runtimeHost, &runtimePort, &savedBssid);
+  preferredBssidAvailable_ = false;
+  bool storedApVisible = false;
+  if (parseBssid(savedBssid, preferredBssid_)) {
+    for (int16_t networkIndex = 0; networkIndex < scanResult; ++networkIndex) {
+      if (WiFi.SSID(networkIndex) != ssid) continue;
+      const wifi_auth_mode_t scannedAuth = WiFi.encryptionType(networkIndex);
+      const bool matchingAuth =
+        (auth == "open" && scannedAuth == WIFI_AUTH_OPEN) ||
+        (auth == "enterprise" && scannedAuth == WIFI_AUTH_WPA2_ENTERPRISE) ||
+        (auth == "personal" && scannedAuth != WIFI_AUTH_OPEN && scannedAuth != WIFI_AUTH_WPA2_ENTERPRISE);
+      uint8_t scannedBssid[6] = {};
+      if (!matchingAuth || !parseBssid(WiFi.BSSIDstr(networkIndex), scannedBssid) || memcmp(preferredBssid_, scannedBssid, sizeof(scannedBssid)) != 0) continue;
+      preferredChannel_ = WiFi.channel(networkIndex);
+      savedBssid = WiFi.BSSIDstr(networkIndex);
+      storedApVisible = true;
+      break;
+    }
+  }
+  if (!storedApVisible) {
+    const uint8_t* scannedBssid = WiFi.BSSID(bestNetworkIndex);
+    preferredBssidAvailable_ = scannedBssid != nullptr;
+    if (preferredBssidAvailable_) {
+      memcpy(preferredBssid_, scannedBssid, sizeof(preferredBssid_));
+      preferredChannel_ = WiFi.channel(bestNetworkIndex);
+      savedBssid = WiFi.BSSIDstr(bestNetworkIndex);
+    }
+  } else {
+    preferredBssidAvailable_ = true;
+  }
+  if (preferredBssidAvailable_) saveProfile(ssid, auth, password, username, identity, runtimeHost, runtimePort, savedBssid, preferredChannel_);
+  bssidFallbackAttempted_ = !preferredBssidAvailable_;
+  Serial.printf("AuraCore: selected saved profile \"%s\" at %d dBm; AP BSSID=%s channel=%u; AuraBrain Runtime=%s:%u.\n", ssid.c_str(), WiFi.RSSI(bestNetworkIndex), preferredBssidAvailable_ ? (savedBssid.isEmpty() ? WiFi.BSSIDstr(bestNetworkIndex).c_str() : savedBssid.c_str()) : "automatic", preferredChannel_, runtimeHost.isEmpty() ? "<mDNS>" : runtimeHost.c_str(), runtimePort);
   connectSavedNetwork();
 }
 
@@ -285,7 +346,7 @@ bool NetworkProvisioner::resetCredentials() {
     if (preferences_.isKey(key) && !preferences_.remove(key)) cleared = false;
   }
   for (uint8_t index = 0; index < kMaxSavedProfiles; ++index) {
-    const char* fields[] = {"ssid", "auth", "pass", "user", "ident", "rhost", "rport"};
+    const char* fields[] = {"ssid", "auth", "pass", "user", "ident", "rhost", "rport", "bssid", "channel"};
     for (const char* field : fields) {
       const String key = profileKey(index, field);
       if (preferences_.isKey(key.c_str()) && !preferences_.remove(key.c_str())) cleared = false;
@@ -300,32 +361,39 @@ bool NetworkProvisioner::resetAndStartProvisioning() {
   return startPortal();
 }
 
-void NetworkProvisioner::connectSavedNetwork() {
+void NetworkProvisioner::connectSavedNetwork(bool usePreferredBssid) {
   String ssid, auth, password, username, identity;
   if (!loadProfile(activeProfileIndex_, ssid, auth, password, username, identity)) {
     Serial.println("AuraCore: selected saved Wi-Fi profile is unavailable.");
     setState(NetworkState::Idle);
     return;
   }
-  Serial.printf("AuraCore: connecting to \"%s\" using %s (automatic AP selection).\n", ssid.c_str(), connectionAuthName(auth));
+  const bool useBssid = usePreferredBssid && preferredBssidAvailable_;
+  const uint8_t* bssid = useBssid ? preferredBssid_ : nullptr;
+  const uint8_t channel = useBssid ? preferredChannel_ : 0;
+  char bssidText[18] = "automatic";
+  if (useBssid) snprintf(bssidText, sizeof(bssidText), "%02X:%02X:%02X:%02X:%02X:%02X", bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
+  Serial.printf("AuraCore: connecting to \"%s\" using %s (BSSID %s, channel %u).\n", ssid.c_str(), connectionAuthName(auth), bssidText, channel);
 
+  WiFi.disconnect(false, false, 1000);
   WiFi.softAPdisconnect(false);
   dnsServer_.stop();
   server_.stop();
   WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
+  WiFi.setAutoReconnect(false);
   if (auth == "open") {
-    WiFi.begin(ssid.c_str());
+    WiFi.begin(ssid.c_str(), nullptr, channel, bssid);
   } else if (auth == "enterprise") {
 #if CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT
-    WiFi.begin(ssid.c_str(), WPA2_AUTH_PEAP, identity.c_str(), username.c_str(), password.c_str());
+    const String effectiveIdentity = identity.isEmpty() ? username : identity;
+    WiFi.begin(ssid.c_str(), WPA2_AUTH_PEAP, effectiveIdentity.c_str(), username.c_str(), password.c_str(), nullptr, nullptr, nullptr, -1, channel, bssid);
 #else
     Serial.println("AuraCore: WPA2-Enterprise is not enabled by this ESP32 core.");
     startPortal();
     return;
 #endif
   } else {
-    WiFi.begin(ssid.c_str(), password.c_str());
+    WiFi.begin(ssid.c_str(), password.c_str(), channel, bssid);
   }
   connectStartedAt_ = millis();
   portalRunning_ = false;
@@ -337,16 +405,25 @@ bool NetworkProvisioner::startPortal() {
     setState(NetworkState::Error);
     return false;
   }
+  if (portalRunning_) {
+    Serial.println("AuraCore: setup portal is already running.");
+    return true;
+  }
   WiFi.setAutoReconnect(false);
-  WiFi.disconnect(false, true);
-  WiFi.mode(WIFI_MODE_NULL);
-  delay(100);
-  WiFi.mode(WIFI_AP);
+  WiFi.disconnect(false, false, 1000);
+  if (!WiFi.mode(WIFI_AP)) {
+    setState(NetworkState::Error);
+    Serial.println("AuraCore: could not switch to access point mode.");
+    return false;
+  }
   if (!WiFi.softAP(config_.portalSsid, config_.portalPassword, kPortalChannel)) {
     setState(NetworkState::Error);
     Serial.println("AuraCore: could not start the setup hotspot.");
     return false;
   }
+  const bool txPowerSet = WiFi.setTxPower(kWifiTxPower);
+  Serial.printf("AuraCore: setup hotspot TX power: requested 8.5 dBm, applied=%s, reported=%d.\n",
+                txPowerSet ? "yes" : "no", static_cast<int>(WiFi.getTxPower()));
   dnsServer_.start(53, "*", WiFi.softAPIP());
   if (!routesConfigured_) {
     server_.on("/", HTTP_GET, []() { activeInstance_->handlePortalRoot(); });
@@ -359,6 +436,12 @@ bool NetworkProvisioner::startPortal() {
   portalRunning_ = true;
   setState(NetworkState::Provisioning);
   Serial.printf("AuraCore: setup hotspot running: SSID \"%s\", channel %d, IP %s, MAC %s.\n", WiFi.softAPSSID().c_str(), kPortalChannel, WiFi.softAPIP().toString().c_str(), WiFi.softAPmacAddress().c_str());
+  wifi_config_t apConfig = {};
+  const esp_err_t configResult = esp_wifi_get_config(WIFI_IF_AP, &apConfig);
+  Serial.printf("AuraCore: setup radio check: mode=%d, config=%d, channel=%u, hidden=%u, clients=%u.\n",
+                static_cast<int>(WiFi.getMode()), static_cast<int>(configResult),
+                configResult == ESP_OK ? apConfig.ap.channel : 0,
+                configResult == ESP_OK ? apConfig.ap.ssid_hidden : 0, WiFi.softAPgetStationNum());
   Serial.println("AuraCore: open the setup page, then select Scan again to list nearby Wi-Fi networks.");
   Serial.printf("AuraCore: join %s and open http://%s\n", config_.portalSsid, WiFi.softAPIP().toString().c_str());
   return true;
@@ -460,11 +543,20 @@ void NetworkProvisioner::handlePortalSave() {
     return;
   }
   const uint16_t savedRuntimePort = requestedRuntimePort > 0 ? static_cast<uint16_t>(requestedRuntimePort) : 49000;
-  const bool saved = saveProfile(ssid, auth, password, username, identity, runtimeHost, savedRuntimePort);
+  uint8_t selectedBssid[6] = {};
+  const bool hasSelectedBssid = parseBssid(bssid, selectedBssid);
+  const long requestedChannel = channel.toInt();
+  const uint8_t selectedChannel = requestedChannel > 0 && requestedChannel <= 14 ? static_cast<uint8_t>(requestedChannel) : 0;
+  const String savedBssid = hasSelectedBssid ? bssid : "";
+  const bool saved = saveProfile(ssid, auth, password, username, identity, runtimeHost, savedRuntimePort, savedBssid, selectedChannel);
   if (!saved) {
     server_.send(500, "text/plain; charset=utf-8", "Could not save network settings.");
     return;
   }
+  preferredBssidAvailable_ = hasSelectedBssid;
+  if (preferredBssidAvailable_) memcpy(preferredBssid_, selectedBssid, sizeof(preferredBssid_));
+  preferredChannel_ = selectedChannel;
+  bssidFallbackAttempted_ = !preferredBssidAvailable_;
   Serial.printf("AuraCore: saved Wi-Fi profile for \"%s\" using %s; AuraBrain Runtime=%s:%u.\n", ssid.c_str(), connectionAuthName(auth), runtimeHost.isEmpty() ? "<mDNS>" : runtimeHost.c_str(), savedRuntimePort);
   server_.send(200, "text/html; charset=utf-8", "<p>Saved. The device is connecting now.</p>");
   connectSavedNetwork();
