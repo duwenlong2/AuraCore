@@ -121,3 +121,11 @@ AuraCore: AuraBrain Runtime registration succeeded.
 ```
 
 如果显示 `mDNS service not found`，先确认 PC 与 ESP32 在同一个局域网，并检查 Windows 防火墙是否允许 AuraBrain 的 Node.js 进程接收 UDP mDNS 和 TCP `49000` 端口。原 `wifi-provisioning` 示例仍然只验证 Wi-Fi，不包含 Native Runtime。
+
+## 实机验证记录（2026-10-03）
+
+- ESP32-C3 Super Mini 在 STA 扫描前和配网 AP 启动后均请求 `8.5 dBm` 发射功率；实测设置接口返回成功，报告值为 `34`。
+- 配网 AP 曾成功被手机加入。保存网络后，设备完成关联、DHCP 和 AuraBrain Runtime 注册/心跳。
+- 冷启动曾出现首次扫描或关联失败；按板上 RESET 后再次启动成功。一次成功日志未包含 STA 发射功率诊断行，因此不能据此确认该次启动是否执行了设置，也不能断言 RESET 恢复的根因就是发射功率。
+- Native Runtime 命令已端到端验证：设备接收命令、等待串口外设 ACK，并将命令结果成功回传 Runtime。串口外设专用草图仍是实验代码，不属于本库提交。
+- 日志和此记录不保留家庭网络 SSID、密码、BSSID 或局域网地址。后续应在串口监视器提前打开的情况下重复断电冷启动，并保留完整日志，区分扫描未发现网络、关联失败和日志未捕获。

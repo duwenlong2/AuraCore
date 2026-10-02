@@ -32,6 +32,8 @@ class NativeRuntimeClient {
   bool sendMessage(const String& text, const String& source = "device");
   /// The callback runs on the native transport task and must return quickly.
   void setCommandHandler(void (*handler)(const String& command, const String& params));
+  /// Reports whether a command completed successfully; the callback runs on the native transport task.
+  void setCommandResultHandler(bool (*handler)(const String& command, const String& params));
 
  private:
   static void taskEntry(void* context);
@@ -65,6 +67,7 @@ class NativeRuntimeClient {
   bool discoveryStopped_ = false;
   volatile bool registered_ = false;
   void (*handler_)(const String& command, const String& params) = nullptr;
+  bool (*resultHandler_)(const String& command, const String& params) = nullptr;
 };
 
 }  // namespace aura

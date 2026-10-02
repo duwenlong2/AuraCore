@@ -196,7 +196,15 @@ void NativeRuntimeClient::runTask() {
 
 bool NativeRuntimeClient::isConnected() const { return registered_; }
 const String& NativeRuntimeClient::lastCommand() const { return lastCommand_; }
-void NativeRuntimeClient::setCommandHandler(void (*handler)(const String&, const String&)) { handler_ = handler; }
+void NativeRuntimeClient::setCommandHandler(void (*handler)(const String&, const String&)) {
+  handler_ = handler;
+  resultHandler_ = nullptr;
+}
+
+void NativeRuntimeClient::setCommandResultHandler(bool (*handler)(const String&, const String&)) {
+  resultHandler_ = handler;
+  handler_ = nullptr;
+}
 
 bool NativeRuntimeClient::discoverRuntime() {
   ++mdnsAttempts_;
@@ -274,9 +282,11 @@ void NativeRuntimeClient::pollCommand() {
   String params = paramsStart >= 0 ? jsonObjectAt(response, paramsStart + 9) : "{}";
   lastCommand_ = command;
   Serial.printf("AuraCore: native command received: id=%s command=%s\n", commandId.c_str(), command.c_str());
-  if (handler_) handler_(command, params);
+  bool commandSucceeded = true;
+  if (resultHandler_) commandSucceeded = resultHandler_(command, params);
+  else if (handler_) handler_(command, params);
   const String resultPath = "/v1/native-devices/" + String(config_.deviceId) + "/commands/" + commandId + "/result";
-  const String resultBody = "{\"ok\":true,\"command\":\"" + jsonEscape(command) + "\"}";
+  const String resultBody = String("{\"ok\":") + (commandSucceeded ? "true" : "false") + ",\"command\":\"" + jsonEscape(command) + "\"}";
   if (!postJson(resultPath, resultBody)) {
     Serial.printf("AuraCore: command result delivery failed for id=%s.\n", commandId.c_str());
   }
